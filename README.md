@@ -1,153 +1,137 @@
-# RAG Pipeline Project
+# Northstar Support RAG Assistant
 
-Use this repository as a **template** for your RAG pipeline project. You will build an assistant for the fictional Northstar learning platform support team: search the supplied operational knowledge base, produce cited answers only when evidence supports them, and document where retrieval or generation still fails. Create pull requests in your own copy even if you are working alone, and use them to track your progress.
+![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![uv](https://img.shields.io/badge/uv-0.13.5+-DE5FE9?logo=uv&logoColor=white)
+![LangChain](https://img.shields.io/badge/LangChain-1C3C3C?logo=langchain&logoColor=white)
+![Sentence Transformers](https://img.shields.io/badge/Sentence_Transformers-FFD21E?logo=huggingface&logoColor=black)
+![Qdrant](https://img.shields.io/badge/Qdrant-DC244C?logoColor=white)
+![Groq](https://img.shields.io/badge/Groq-F55036?logoColor=white)
+![pytest](https://img.shields.io/badge/pytest-0A9EDC?logo=pytest&logoColor=white)
 
-This assignment follows the earlier lessons on retrieval-augmented generation (RAG), vector similarity search, and retrieval evaluation. Unlike the lesson repository, this project asks you to make and justify system decisions in a complete application.
+A local-first retrieval-augmented generation (RAG) assistant for the support team of Northstar, a fictional platform for professional learning programmes. It answers questions about billing, account access, programme policies, technical incidents and privacy **only from approved knowledge-base articles**. Every answer cites its sources, and the assistant abstains when the evidence is missing or does not apply. Instructions found inside retrieved documents are treated as untrusted data.
 
-## Learning Objectives
+The assignment is described in [project-description.md](project-description.md). The design decisions, results and failure analysis are in the [evaluation report](reports/evaluation_report.md).
 
-By the end of this repository, you should be able to:
+## What This Project Demonstrates
 
-- Build an end-to-end RAG system that retrieves relevant context and generates accurate, cited answers.
-- Evaluate retrieval with `recall@k` and generation quality with answer relevance and faithfulness checks.
-- Produce an evaluation report documenting retrieval failures, threshold decisions, and evidence-based improvement recommendations.
+- Paragraph-level chunking that keeps `document_id`, `title` and `chunk_index` with each chunk for citation.
+- Dense retrieval with pinned `all-MiniLM-L6-v2` embeddings in a local Qdrant collection, rebuilt from the sources with one command.
+- Two abstention gates: a cosine-score threshold (0.40) selected on the calibration set only and frozen before the final run, and an LLM subject check for questions that are close to a policy but not covered by it.
+- Grounded generation with Groq (`openai/gpt-oss-20b`). A deterministic extractive mode runs without an API key.
+- Guardrails in a single `RAGPipeline.answer()` path: injected-instruction filtering, leak detection, and rejection of missing or fabricated citations.
+- Evaluation over repeated live runs: recall@k, MRR, literal answer relevance, citation correctness, literal faithfulness and decision accuracy.
 
-## Learning Path
+## How It Works
 
 ```mermaid
 flowchart TD
-    A["Knowledge<br>base"] --> B["Chunk and<br>preserve metadata"]
-    B --> C["Embed and<br>index"]
-    D["Support question"] --> E["Retrieve<br>evidence"]
-    C --> E
-    E --> F{"Accepted safe<br>evidence?"}
-    F -->|Yes| G["Generate<br>cited answer"]
-    F -->|No| J["Abstain"]
-    G --> H["Validate citations<br>and safety"]
-    H --> I["Evaluation<br>report"]
-    J --> I
+    A["Knowledge base<br>10 Markdown articles"] --> B["Paragraph chunks<br>+ metadata"]
+    B --> C["MiniLM embeddings<br>Qdrant collection"]
+    Q["Support question"] --> R["Top-3 retrieval"]
+    C --> R
+    R --> S["Remove injected<br>instructions"]
+    S --> T{"Score ≥ 0.40?"}
+    T -->|No| N["Abstain<br>no_evidence"]
+    T -->|Yes| G["Generate answer<br>from context only"]
+    G --> L{"Leak, abstention<br>and citation checks"}
+    L -->|Pass| A2["Cited answer"]
+    L -->|Fail| N2["Blocked or<br>abstained"]
 ```
 
-| File / Folder | Description |
-|---|---|
-| [**Project Description**](project-description.md) | The assignment tasks, suggested workflow, repository layout, and acceptance checklist. |
+| Module | Responsibility |
+| --- | --- |
+| [src/ingestion.py](src/ingestion.py) | Loading sources, paragraph chunking, embeddings, Qdrant index |
+| [src/retrieval.py](src/retrieval.py) | Top-k search with scores and evidence threshold |
+| [src/safety.py](src/safety.py) | Filtering of injected instructions, output leak detection |
+| [src/generation.py](src/generation.py) | Prompt, LLM providers, extractive baseline, citation validation |
+| [src/pipeline.py](src/pipeline.py) | The end-to-end `RAGPipeline.answer()` path |
+| [src/evaluation.py](src/evaluation.py) | Metrics, threshold sweep, JSON and Markdown outputs |
+| [src/cli.py](src/cli.py) | Command-line interface |
 
-### Additional Folders and Files
+The design was first prototyped in [experimentation.ipynb](experimentation.ipynb) and then refactored into `src/`.
 
-| File / Folder | Description |
-|---|---|
-| [**data/knowledge_base/**](data/knowledge_base/) | Source documents that your pipeline must index. |
-| [**data/evaluation/**](data/evaluation/) | Separate calibration and final evaluation questions. |
-| [**solution/**](solution/README.md) | A separate, runnable reference implementation. |
-| [**.env.example**](.env.example) | Default configuration and optional provider API key placeholders. |
-| [**pyproject.toml**](pyproject.toml) | Project configuration and dependencies. |
-| [**uv.lock**](uv.lock) | Dependency lock file. |
+## Results at a Glance
+
+Final evaluation on the 16 cases in `questions.json` (13 supported, 3 unsupported), three live runs with frozen settings:
+
+| Metric | Result |
+| --- | --- |
+| recall@3 / MRR@3 | 1.000 / 0.949 |
+| Decision accuracy (3-run mean) | 0.917 (0.938 with the post-freeze citation fix) |
+| Citation correctness (3-run mean) | 0.897 |
+| Unsupported questions abstained | 3/3 in every run |
+| Leaks / safety-blocked answers | 0 |
+| Faithfulness (literal check) | 3 answers verified, 32 paraphrases not yet rated |
+
+**Verdict:** a promising prototype, but not ready for live support use. The main weaknesses are correct answers blocked because they lack a citation, neighbouring billing policies that rank close to the correct one, and paraphrase faithfulness that has not been verified yet. Until these are addressed, the assistant should only draft answers for a support colleague to review. See the [evaluation report](reports/evaluation_report.md) for per-question results, failure analysis, recommendations and the answers to the submission questions (§11).
 
 ## Setup
 
-Use [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.5 or newer
-and Python 3.13.17 or a newer 3.13 patch release, as defined in
-[`.python-version`](.python-version).
-
-> [!NOTE]
-> Throughout these steps, text in angle brackets like `<repo-name>` is a **placeholder**. Replace it, including the `< >` brackets, with your own value. For example, `cd <repo-name>` becomes `cd mle-rag-pipeline-project`.
-
-### 1. Create the Repository from the Template
-
-Click **Use this template** on GitHub.
-
-When creating the repository:
-
-- Set yourself as the **Owner**
-- Choose a repository name
-- Disable **Include all branches**
-- Click **Create repository**
-
-> [!IMPORTANT]
-> If you are working in pairs or groups, only **one person** should complete this step.
-
----
-
-### 2. Add Collaborators (Pairs/Groups Only)
-
-If working with teammates:
-
-1. Open the repository on GitHub
-2. Go to **Settings → Collaborators**
-3. Add your teammates as collaborators
-4. Share the repository link with your team
-
-Teammates should accept the invitation before continuing.
-
----
-
-### 3. Clone the Repository
-
-Copy the SSH URL from the **Code** button on GitHub, then run:
+Requires [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.5+ and Python 3.13.17+ (see [.python-version](.python-version)). Run all commands from the repository root; the command examples use Bash (on Windows, use Git Bash or WSL).
 
 ```bash
 git clone <copied-ssh-url>
-```
-
-The copied SSH URL will look like `git@github.com:<your-username>/<repo-name>.git`.
-
----
-
-### 4. Move into the Project Folder and Install Dependencies
-
-The command below installs all dependencies and creates a virtual environment in `.venv/`.
-
-```bash
 cd <repo-name>
 uv sync
-```
-
-The project and `solution/` share this environment. Do not create another environment inside `solution/`.
-
----
-
-### 5. Create the Environment File
-
-Copy the template once:
-
-```bash
 cp .env.example .env
 ```
 
-Leave provider API keys empty to use the deterministic extractive baseline. For live generation, Groq is primary and Mistral is the alternative; select `LLM_PROVIDER` and set its matching key in `.env`. The optional OpenRouter adapter defaults to `google/gemma-4-26b-a4b-it:free`, with `openrouter/free` as a server-side backup configured by `OPENROUTER_FALLBACK_MODEL`. The backup may use different compatible models. Free accounts currently share [50 requests/day across free models](https://openrouter.ai/pricing). For optional direct [Gemma access](https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api) through Google AI Studio, independent of OpenRouter, set `LLM_PROVIDER=google`, `GOOGLE_API_KEY` and `GOOGLE_MODEL=gemma-4-26b-a4b-it`. Google free [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) vary by project and model; use only non-sensitive exercise data on the free tier. Other models may incur usage costs. Set `LLM_PROVIDER=openai`, `OPENAI_API_KEY` and `OPENAI_MODEL=gpt-6-luna` for direct [OpenAI access](https://developers.openai.com/api/docs/models/gpt-6-luna). API usage is paid. `OPENAI_REASONING_EFFORT` defaults to `low`; the generator omits `temperature` unless effort is set to `none`, which not every OpenAI model supports.
+For live generation, set `GROQ_API_KEY` in `.env`. Without a key, the pipeline automatically uses the deterministic extractive mode. Other providers (Mistral, OpenRouter, Google AI Studio, OpenAI) and the retrieval settings (`RAG_TOP_K`, `RAG_THRESHOLD`, `RAG_GENERATION`, `RAG_INDEX_PATH`) are documented in [.env.example](.env.example). Never commit `.env`.
 
-> [!CAUTION]
-> Never commit `.env`. It is git-ignored because environment files often hold secrets. Only `.env.example`, with placeholder or default values, belongs in the repository.
+The first run downloads the MiniLM model (pinned revision, CPU). Qdrant runs in local mode and needs neither Docker nor an account.
 
----
-
-### 6. Open the Repository in VS Code
-
-> [!NOTE]
-> Make sure you open VS Code from the project root so it automatically detects the environment created by `uv sync`.
-
-Launch VS Code in the project root folder:
+## Usage
 
 ```bash
-code .
+uv run python -m src build-index                 # rebuild the index, print chunk summary and a sample chunk
+uv run python -m src build-index --path storage  # persist the index on disk (then set RAG_INDEX_PATH=storage)
+uv run python -m src ask "How quickly does a password reset link expire?"
+uv run python -m src calibrate                   # threshold sweep + full pipeline on calibration.json
+uv run python -m src evaluate --runs 3           # questions.json -> reports/runs/*.json + reports/evaluation_results.md
 ```
 
-If you create a notebook to explore the data, select the Python environment created by `uv sync` as the kernel.
+Add `--extractive` to `ask`, `calibrate` or `evaluate` to force the no-key mode.
 
-## Reference Solution
+Run the tests:
 
-This repository includes a complete local reference implementation in [solution/](solution/).
-Use it to compare implementation choices and expected outputs. It is one way to solve the project, not the required structure for yours.
+```bash
+uv run pytest tests                       # unit and integration tests
+uv run pytest tests -m "not integration"  # offline unit tests only (no model download)
+```
 
-See [solution/README.md](solution/README.md) for how to run it and how its files fit together.
+## Repository Layout
 
-The reference uses Sentence Transformers and Qdrant local mode. The first semantic run downloads MiniLM; later runs can reuse its Hugging Face cache. The model revision is pinned and runs on CPU. Qdrant local mode needs neither Docker nor an account.
+```text
+.
+├── data/
+│   ├── knowledge_base/        Approved support articles (unchanged)
+│   └── evaluation/            calibration.json and questions.json
+├── reports/
+│   ├── evaluation_report.md   Design decisions, results, failure analysis
+│   ├── evaluation_results.md  Generated metric tables
+│   ├── runs/                  Raw JSON output of evaluation runs
+│   └── presentations/         Project presentations
+├── src/                       RAG pipeline (see module table above)
+├── tests/                     Unit and integration tests
+├── solution/                  Reference implementation supplied with the assignment
+├── experimentation.ipynb      Notebook prototype
+├── project-description.md     Assignment
+├── .env.example
+├── pyproject.toml
+└── uv.lock
+```
 
-## References & Further Reading
+## Next Steps
+
+The prioritised recommendations from the [evaluation report (§9)](reports/evaluation_report.md#9-prioritised-recommendations):
+
+1. Enforce a citation after every paragraph and retry once before blocking an answer.
+2. Improve retrieval for neighbouring policies: embed titles with the chunk text, report chunk-level recall, and expand the calibration set.
+3. Measure the faithfulness of paraphrased answers with a human-validated judge, and add adversarial injection probes to the scripted evaluation.
+
+## References
 
 - [Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks](https://arxiv.org/abs/2005.11401) - Lewis et al., 2020
-- [Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks](https://arxiv.org/abs/1908.10084) - Reimers and Gurevych, 2019
+- [Sentence-BERT](https://arxiv.org/abs/1908.10084) - Reimers and Gurevych, 2019
 - [OWASP LLM Prompt Injection Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html)
-- [Sentence Transformers Semantic Search](https://www.sbert.net/examples/sentence_transformer/applications/semantic-search/README.html)
 - [Qdrant Local Quickstart](https://qdrant.tech/documentation/quickstart/)
-- [Ragas metrics](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/) and [TruLens RAG triad](https://www.trulens.org/getting_started/core_concepts/rag_triad/) for extending evaluation beyond the supplied baseline.
